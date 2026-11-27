@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { Button } from "@/components/ui/Button";
+import { CouponInput, type AppliedCoupon } from "@/components/payments/CouponInput";
 import { ArrowRight, Check, Download } from "lucide-react";
 import { SPECTATOR_REGISTRATION_ENABLED } from "@/lib/eventRegistrationConfig";
 
@@ -66,6 +67,7 @@ export default function UltimateRiderRegisterPage() {
     const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
     const [registrationType, setRegistrationType] = useState<RegistrationType>("rider");
     const [bookStay, setBookStay] = useState(false);
+    const [coupon, setCoupon] = useState<AppliedCoupon | null>(null);
     const [spectatorPassUrl, setSpectatorPassUrl] = useState<string | null>(null);
     const [passEmailSent, setPassEmailSent] = useState<boolean | null>(null);
     const [form, setForm] = useState({
@@ -136,7 +138,8 @@ export default function UltimateRiderRegisterPage() {
         : 0;
     const memberSavings = Math.round(entryFee * membershipDiscountPercent / 100);
     const wantsStay = registrationType === "rider" && bookStay;
-    const total = entryFee - memberSavings + (wantsStay && stay ? stay.price : 0);
+    const subtotal = entryFee - memberSavings + (wantsStay && stay ? stay.price : 0);
+    const total = registrationType === "rider" ? coupon?.finalAmount ?? subtotal : subtotal;
 
     function validate(): { message: string; selector: string } | null {
         if (registrationType === "rider" && selectedCategories.length === 0) return { message: "Please select at least one race category.", selector: "#race-categories" };
@@ -178,6 +181,7 @@ export default function UltimateRiderRegisterPage() {
                     registrationType,
                     categories: registrationType === "rider" ? selectedCategories : null,
                     stayBooked: wantsStay,
+                    couponCode: registrationType === "rider" ? coupon?.code : undefined,
                 }),
             });
             if (!orderRes.ok) {
@@ -540,6 +544,10 @@ export default function UltimateRiderRegisterPage() {
                             <Row k={registrationType === "rider" ? "Entry fee" : "Spectator admission"} v={entryFee === 0 ? "Free" : `₹${entryFee.toLocaleString("en-IN")}`} highlight />
                             {membershipDiscountPercent > 0 && memberSavings > 0 && <Row k={`Member discount (${membershipDiscountPercent}%)`} v={`−₹${memberSavings.toLocaleString("en-IN")}`} />}
                             {wantsStay && stay && <Row k="Tent stay" v={`₹${stay.price.toLocaleString("en-IN")}`} />}
+                            {registrationType === "rider" && (
+                                <CouponInput amount={subtotal} discountBase={entryFee - memberSavings} onChange={setCoupon} />
+                            )}
+                            {registrationType === "rider" && coupon && <Row k="Coupon discount" v={`−₹${coupon.discount.toLocaleString("en-IN")}`} />}
                             <div className="pt-4 border-t border-border">
                                 <Row k="Total" v={`₹${total.toLocaleString("en-IN")}`} highlight />
                             </div>

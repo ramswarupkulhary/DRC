@@ -687,6 +687,9 @@ model EventRegistration {
   categoryName       String
   amount             Int
   membershipDiscount Int      @default(0)
+  couponId           String?
+  couponCode         String?
+  couponDiscount     Int      @default(0)
   currency           String   @default("INR")
   paymentStatus      String   @default("pending") // pending | paid | cancelled
   status             String   @default("active")

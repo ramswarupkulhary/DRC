@@ -3,7 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { resolveEventCategory } from "@/lib/eventCategories";
-import { isActiveMember } from "@/lib/pricing";
+import { applyCouponToBase, isActiveMember } from "@/lib/pricing";
 import { drcEmailTemplate, sendEmail } from "@/lib/email";
 import { escapePassText, renderSpectatorPass, spectatorPassDownloadUrl } from "@/lib/spectatorPass";
 import Razorpay from "razorpay";
@@ -42,6 +42,7 @@ export async function POST(req: Request) {
             notes,
             stayBooked,
             acknowledgeOrganiser,
+            couponCode,
             registrationType = "rider",
         } = body ?? {};
 
@@ -113,7 +114,13 @@ export async function POST(req: Request) {
         const foodPackageName = null;
         const stayAmount = wantsStay ? event.stayPrice : 0;
         const membershipDiscount = registrationType === "rider" && userId && (await isActiveMember(userId)) ? Math.round(entryAmount * 0.1) : 0;
-        const amount = entryAmount - membershipDiscount + foodAmount + stayAmount;
+        const subtotal = entryAmount - membershipDiscount + foodAmount + stayAmount;
+        if (couponCode != null && typeof couponCode !== "string") {
+            return NextResponse.json({ error: "Invalid coupon code." }, { status: 400 });
+        }
+        const quote = await applyCouponToBase(entryAmount - membershipDiscount, subtotal, registrationType === "rider" ? couponCode?.trim().toUpperCase() : undefined);
+        if (quote.error) return NextResponse.json({ error: quote.error }, { status: 400 });
+        const amount = quote.finalAmount;
         const reservationExpiresAt = wantsStay ? new Date(Date.now() + 15 * 60 * 1000) : null;
 
         const rz = amount > 0 ? await getRazorpayInstance() : null;
@@ -149,6 +156,9 @@ export async function POST(req: Request) {
             categoryName,
             amount,
             membershipDiscount,
+            couponId: quote.coupon?.id ?? null,
+            couponCode: quote.coupon?.code ?? null,
+            couponDiscount: quote.discount,
             currency: "INR",
             paymentStatus: order ? "pending" : "paid",
             razorpayOrderId: order?.id ?? null,
@@ -170,10 +180,11 @@ export async function POST(req: Request) {
         };
 
         let registrationId: string;
-        if (wantsStay) {
+        if (wantsStay || (!order && quote.coupon)) {
             registrationId = await prisma.$transaction(async (tx) => {
-                const now = new Date();
-                const reservedTents = await tx.eventRegistration.count({
+                if (wantsStay) {
+                    const now = new Date();
+                    const reservedTents = await tx.eventRegistration.count({
                     where: {
                         eventSlug: event.slug,
                         stayBooked: true,
@@ -185,8 +196,12 @@ export async function POST(req: Request) {
                         ],
                     },
                 });
-                if (reservedTents >= event.stayTotalTents) throw new Error("TENT_CAPACITY");
+                    if (reservedTents >= event.stayTotalTents) throw new Error("TENT_CAPACITY");
+                }
                 const registration = await tx.eventRegistration.create({ data: registrationData });
+                if (!order && quote.coupon) {
+                    await tx.coupon.updateMany({ where: { id: quote.coupon.id }, data: { usedCount: { increment: 1 } } });
+                }
                 return registration.id;
             }, { isolationLevel: "Serializable" });
         } else {

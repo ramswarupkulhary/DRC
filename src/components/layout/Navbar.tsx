@@ -242,6 +242,8 @@ export function Navbar({ hasUpcomingRides = false }: { hasUpcomingRides?: boolea
           {/* Hamburger toggle - shows below xl (1280px) */}
           <button
             onClick={() => setMobileOpen(!mobileOpen)}
+            aria-label={mobileOpen ? "Close navigation menu" : "Open navigation menu"}
+            aria-expanded={mobileOpen}
             className="xl:hidden p-2 text-foreground hover:text-orange transition-colors"
           >
             {mobileOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
@@ -259,6 +261,13 @@ export function Navbar({ hasUpcomingRides = false }: { hasUpcomingRides?: boolea
             className="xl:hidden overflow-y-auto max-h-[calc(100vh-4rem)] bg-surface border-t border-border"
           >
             <div className="px-4 py-4 space-y-1">
+              <Link
+                href="/events/drc-ultimate-rider/register"
+                onClick={() => setMobileOpen(false)}
+                className="block px-3 py-3 mb-2 border border-orange text-orange text-sm font-bold uppercase"
+              >
+                Register for DRC Ultimate Rider
+              </Link>
               {visibleLinks.map((link, i) => (
                 <motion.div
                   key={link.href}
