@@ -3,7 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { resolveEventCategory } from "@/lib/eventCategories";
-import { applyCouponToBase, isActiveMember } from "@/lib/pricing";
+import { isActiveMember } from "@/lib/pricing";
 import { drcEmailTemplate, sendEmail } from "@/lib/email";
 import { escapePassText, renderSpectatorPass, spectatorPassDownloadUrl } from "@/lib/spectatorPass";
 import Razorpay from "razorpay";
@@ -55,6 +55,9 @@ export async function POST(req: Request) {
         if (registrationType === "rider" && !userId) {
             return NextResponse.json({ error: "Please sign in to register as a rider." }, { status: 401 });
         }
+        if ((stayBooked != null && stayBooked !== false) || (couponCode != null && (typeof couponCode !== "string" || couponCode.trim() !== ""))) {
+            return NextResponse.json({ error: "Tent stays and coupons are no longer available for this event. Please refresh the page." }, { status: 409 });
+        }
 
         // Normalise category input into a de-duplicated, sorted list of slugs.
         const categorySlugs: string[] = Array.from(
@@ -105,23 +108,11 @@ export async function POST(req: Request) {
             categoryName = "Spectator pass";
             entryAmount = 0;
         }
-        const wantsStay = registrationType === "rider" && stayBooked === true;
-        if (wantsStay && (!event.stayEnabled || event.stayTotalTents < 1)) {
-            return NextResponse.json({ error: "Tent stay is currently unavailable." }, { status: 409 });
-        }
-
         const foodAmount = 0;
         const foodPackageName = null;
-        const stayAmount = wantsStay ? event.stayPrice : 0;
+        const stayAmount = 0;
         const membershipDiscount = registrationType === "rider" && userId && (await isActiveMember(userId)) ? Math.round(entryAmount * 0.1) : 0;
-        const subtotal = entryAmount - membershipDiscount + foodAmount + stayAmount;
-        if (couponCode != null && typeof couponCode !== "string") {
-            return NextResponse.json({ error: "Invalid coupon code." }, { status: 400 });
-        }
-        const quote = await applyCouponToBase(entryAmount - membershipDiscount, subtotal, registrationType === "rider" ? couponCode?.trim().toUpperCase() : undefined);
-        if (quote.error) return NextResponse.json({ error: quote.error }, { status: 400 });
-        const amount = quote.finalAmount;
-        const reservationExpiresAt = wantsStay ? new Date(Date.now() + 15 * 60 * 1000) : null;
+        const amount = entryAmount - membershipDiscount;
 
         const rz = amount > 0 ? await getRazorpayInstance() : null;
         if (amount > 0 && !rz) {
@@ -144,7 +135,6 @@ export async function POST(req: Request) {
                     name,
                     email,
                     phone,
-                    stayBooked: String(wantsStay),
                 },
             })
             : null;
@@ -156,9 +146,6 @@ export async function POST(req: Request) {
             categoryName,
             amount,
             membershipDiscount,
-            couponId: quote.coupon?.id ?? null,
-            couponCode: quote.coupon?.code ?? null,
-            couponDiscount: quote.discount,
             currency: "INR",
             paymentStatus: order ? "pending" : "paid",
             razorpayOrderId: order?.id ?? null,
@@ -174,40 +161,13 @@ export async function POST(req: Request) {
             bikeModel: registrationType === "rider" && bikeModel ? String(bikeModel) : null,
             experience: registrationType === "rider" && experience ? String(experience) : null,
             notes: notes ? String(notes) : null,
-            stayBooked: wantsStay,
+            stayBooked: false,
             stayAmount,
-            reservationExpiresAt,
+            reservationExpiresAt: null,
         };
 
-        let registrationId: string;
-        if (wantsStay || (!order && quote.coupon)) {
-            registrationId = await prisma.$transaction(async (tx) => {
-                if (wantsStay) {
-                    const now = new Date();
-                    const reservedTents = await tx.eventRegistration.count({
-                    where: {
-                        eventSlug: event.slug,
-                        stayBooked: true,
-                        status: "active",
-                        deletedAt: null,
-                        OR: [
-                            { paymentStatus: "paid" },
-                            { paymentStatus: "pending", reservationExpiresAt: { gt: now } },
-                        ],
-                    },
-                });
-                    if (reservedTents >= event.stayTotalTents) throw new Error("TENT_CAPACITY");
-                }
-                const registration = await tx.eventRegistration.create({ data: registrationData });
-                if (!order && quote.coupon) {
-                    await tx.coupon.updateMany({ where: { id: quote.coupon.id }, data: { usedCount: { increment: 1 } } });
-                }
-                return registration.id;
-            }, { isolationLevel: "Serializable" });
-        } else {
-            const registration = await prisma.eventRegistration.create({ data: registrationData });
-            registrationId = registration.id;
-        }
+        const registration = await prisma.eventRegistration.create({ data: registrationData });
+        const registrationId = registration.id;
 
         const passUrl = registrationType === "spectator" ? spectatorPassDownloadUrl(registrationId) : undefined;
         let passEmailSent: boolean | undefined;
@@ -249,12 +209,6 @@ export async function POST(req: Request) {
             foodAmount,
         });
     } catch (err) {
-        if (err instanceof Error && err.message === "TENT_CAPACITY") {
-            return NextResponse.json({ error: "All tents have just been reserved. Please try again without tent stay." }, { status: 409 });
-        }
-        if (typeof err === "object" && err !== null && "code" in err && err.code === "P2034") {
-            return NextResponse.json({ error: "Tent availability changed during checkout. Please try again." }, { status: 409 });
-        }
         console.error("[ultimate-rider create-order]", err);
         return NextResponse.json({ error: "Failed to create payment order." }, { status: 500 });
     }

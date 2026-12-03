@@ -77,97 +77,62 @@ test("registration, admin and document workflows stay scoped and never refund im
             assert.equal(messages.length, emailCount);
         });
 
-        await context.test("rider tent checkout uses supported Razorpay fields and retains the database hold", async () => {
+        await context.test("rider checkout charges entry fees and rejects removed options", async () => {
             currentSession = member;
             const event = { id: "event-one", slug: "drc-ultimate-rider", stayEnabled: true, stayTotalTents: 50, stayPrice: 1599 };
             stub(prisma.event, "findUnique", async () => event);
-            stub(prisma.eventCategory, "findUnique", async () => ({ id: "category-one", slug: "foreign-bikes", name: "Foreign Bikes", fee: 5999, active: true }));
+            stub(prisma.eventCategory, "findUnique", async (args) => {
+                const slug = (args as { where: { eventId_slug: { slug: string } } }).where.eventId_slug.slug;
+                return slug === "foreign-bikes"
+                    ? { id: "category-one", slug, name: "Foreign Bikes", fee: 5999, active: true }
+                    : { id: "category-two", slug, name: "Second Class", fee: 2000, active: true };
+            });
             stub(prisma.user, "findUnique", async () => ({ id: "account-one", membership: null }));
             stub(prisma.siteSetting, "findMany", async () => [{ key: "razorpay_key_id", value: "rzp_test_fake" }, { key: "razorpay_key_secret", value: "fake-secret" }]);
             const api = loadModule("razorpay/dist/api") as { prototype: { post: (...args: unknown[]) => Promise<unknown> } };
+            let expectedAmount = 5999;
             const orderRequest = context.mock.method(api.prototype, "post", async (args: unknown) => {
                 const payload = args as { url: string; data: Record<string, unknown> };
                 assert.equal(payload.url, "/orders");
                 assert.equal(Object.hasOwn(payload.data, "expire_by"), false);
-                assert.equal(payload.data.amount, 759800);
+                assert.equal(payload.data.amount, expectedAmount * 100);
                 assert.equal(payload.data.currency, "INR");
-                return { id: "order-with-tent", amount: payload.data.amount, currency: "INR" };
+                return { id: "order-rider", amount: payload.data.amount, currency: "INR" };
             });
             let saved = false;
-            stub(prisma, "$transaction", async (callback, options) => {
-                assert.deepEqual(options, { isolationLevel: "Serializable" });
-                const execute = callback as (transaction: object) => Promise<string>;
-                return execute({
-                    eventRegistration: {
-                        count: async () => 0,
-                        create: async ({ data }: { data: { userId: string; amount: number; stayBooked: boolean; stayAmount: number; reservationExpiresAt: Date } }) => {
-                            assert.equal(data.userId, "account-one");
-                            assert.equal(data.amount, 7598);
-                            assert.equal(data.stayBooked, true);
-                            assert.equal(data.stayAmount, 1599);
-                            assert.ok(data.reservationExpiresAt.getTime() > Date.now() + 14 * 60 * 1000);
-                            assert.ok(data.reservationExpiresAt.getTime() <= Date.now() + 15 * 60 * 1000);
-                            saved = true;
-                            return { id: "rider-with-tent" };
-                        },
-                    }
-                });
+            stub(prisma.eventRegistration, "create", async (args) => {
+                const data = (args as { data: { userId: string; amount: number; stayBooked: boolean; stayAmount: number; reservationExpiresAt: Date | null } }).data;
+                assert.equal(data.userId, "account-one");
+                assert.equal(data.amount, expectedAmount);
+                assert.equal(data.stayBooked, false);
+                assert.equal(data.stayAmount, 0);
+                assert.equal(data.reservationExpiresAt, null);
+                saved = true;
+                return { id: "rider-entry" };
             });
-            const response = await eventOrder.POST(request("https://example.com", { registrationType: "rider", categories: ["foreign-bikes"], name: "Test Rider", email: "rider@example.com", phone: "001234", city: "Bengaluru", bikeMake: "Test", bikeModel: "Bike", experience: "advanced", acknowledgeOrganiser: true, stayBooked: true }));
+            const body = { registrationType: "rider", categories: ["foreign-bikes"], name: "Test Rider", email: "rider@example.com", phone: "001234", city: "Bengaluru", bikeMake: "Test", bikeModel: "Bike", experience: "advanced", acknowledgeOrganiser: true };
+            for (const removed of [{ stayBooked: true }, { couponCode: "SPECIAL" }, { couponCode: 123 }]) {
+                const rejected = await eventOrder.POST(request("https://example.com", { ...body, ...removed }));
+                assert.equal(rejected.status, 409);
+                assert.match((await rejected.json()).error, /refresh/i);
+            }
+            assert.equal(orderRequest.mock.callCount(), 0);
+            assert.equal(saved, false);
+            const response = await eventOrder.POST(request("https://example.com", body));
             const data = await response.json();
             assert.equal(response.status, 200);
-            assert.equal(data.orderId, "order-with-tent");
-            assert.equal(data.stayAmount, 1599);
-            assert.equal(data.amount, 7598);
+            assert.equal(data.orderId, "order-rider");
+            assert.equal(data.stayAmount, 0);
+            assert.equal(data.amount, 5999);
             assert.equal(saved, true);
             assert.equal(orderRequest.mock.callCount(), 1);
+            stub(prisma.user, "findUnique", async () => ({ id: "account-one", membership: { status: "active", endDate: new Date("2099-01-01") } }));
+            expectedAmount = 7199;
+            const memberResponse = await eventOrder.POST(request("https://example.com", { ...body, categories: ["foreign-bikes", "second-class"] }));
+            assert.equal(memberResponse.status, 200);
+            assert.equal((await memberResponse.json()).amount, expectedAmount);
+            assert.equal(orderRequest.mock.callCount(), 2);
             orderRequest.mock.restore();
-        });
-
-        await context.test("event coupons discount entry but not tent stays and reject invalid codes", async () => {
-            currentSession = member;
-            stub(prisma.coupon, "findUnique", async (args) => (args as { where: { code: string } }).where.code === "SPECIAL"
-                ? { id: "coupon-one", code: "SPECIAL", type: "percentage", value: 10, active: true, minAmount: 0, maxUses: null, usedCount: 0, validUntil: new Date("2099-01-01") }
-                : null);
-            const api = loadModule("razorpay/dist/api") as { prototype: { post: (...args: unknown[]) => Promise<unknown> } };
-            const orderRequest = context.mock.method(api.prototype, "post", async (args: unknown) => {
-                const payload = args as { data: { amount: number } };
-                assert.equal(payload.data.amount, 699800);
-                return { id: "order-coupon", amount: payload.data.amount, currency: "INR" };
-            });
-            stub(prisma, "$transaction", async (callback) => (callback as (tx: object) => Promise<unknown>)({
-                eventRegistration: {
-                    count: async () => 0,
-                    create: async ({ data }: { data: { amount: number; couponId: string; couponCode: string; couponDiscount: number } }) => {
-                        assert.deepEqual([data.amount, data.couponId, data.couponCode, data.couponDiscount], [6998, "coupon-one", "SPECIAL", 600]);
-                        return { id: "coupon-registration" };
-                    },
-                },
-            }));
-            const body = { registrationType: "rider", categories: ["foreign-bikes"], name: "Test Rider", email: "rider@example.com", phone: "001234", city: "Bengaluru", bikeMake: "Test", bikeModel: "Bike", experience: "advanced", acknowledgeOrganiser: true, stayBooked: true, couponCode: "special" };
-            const response = await eventOrder.POST(request("https://example.com", body));
-            assert.equal(response.status, 200);
-            assert.equal((await response.json()).amount, 6998);
-            assert.equal((await eventOrder.POST(request("https://example.com", { ...body, couponCode: "INVALID" }))).status, 400);
-            assert.equal(orderRequest.mock.callCount(), 1);
-            orderRequest.mock.restore();
-        });
-
-        await context.test("a full event coupon confirms a free registration and counts one use", async () => {
-            currentSession = member;
-            stub(prisma.coupon, "findUnique", async () => ({ id: "free-coupon", code: "FREE", type: "percentage", value: 100, active: true, minAmount: 0, maxUses: null, usedCount: 0, validUntil: new Date("2099-01-01") }));
-            let couponUses = 0;
-            stub(prisma, "$transaction", async (callback) => (callback as (tx: object) => Promise<unknown>)({
-                eventRegistration: { create: async ({ data }: { data: { amount: number; paymentStatus: string; couponDiscount: number } }) => {
-                    assert.deepEqual([data.amount, data.paymentStatus, data.couponDiscount], [0, "paid", 5999]);
-                    return { id: "free-registration" };
-                } },
-                coupon: { updateMany: async () => { couponUses++; return { count: 1 }; } },
-            }));
-            const response = await eventOrder.POST(request("https://example.com", { registrationType: "rider", categories: ["foreign-bikes"], name: "Test Rider", email: "rider@example.com", phone: "001234", city: "Bengaluru", bikeMake: "Test", bikeModel: "Bike", experience: "advanced", acknowledgeOrganiser: true, couponCode: "FREE" }));
-            assert.equal(response.status, 200);
-            assert.equal((await response.json()).freeBooking, true);
-            assert.equal(couponUses, 1);
         });
 
         await context.test("admin table requires an event and export applies that event and rider/category filters", async () => {
@@ -291,7 +256,7 @@ test("registration, admin and document workflows stay scoped and never refund im
             currentSession = member;
             stub(prisma.siteSetting, "findUnique", async () => ({ value: "payment-test-secret" }));
             stub(prisma.siteSetting, "findMany", async () => [{ key: "contact_phone", value: "8660697613" }]);
-            const registration = { id: "race-one", userId: "account-one", eventSlug: "drc-ultimate-rider", status: "active", registrationType: "rider", category: "class-one", categoryName: "Class 1", stayBooked: false, stayAmount: 0, foodAmount: 0, paymentStatus: "pending", amount: 4500, membershipDiscount: 0, couponId: "coupon-one", couponCode: "SPECIAL", couponDiscount: 500 };
+            const registration = { id: "race-one", userId: "account-one", eventSlug: "drc-ultimate-rider", status: "active", registrationType: "rider", category: "class-one", categoryName: "Class 1", stayBooked: true, stayAmount: 1599, foodAmount: 0, paymentStatus: "pending", amount: 6099, membershipDiscount: 0, couponId: "coupon-one", couponCode: "SPECIAL", couponDiscount: 500 };
             stub(prisma.eventRegistration, "findFirst", async () => registration);
             stub(prisma.eventRegistration, "updateMany", async () => ({ count: 1 }));
             stub(prisma.eventRegistration, "findUniqueOrThrow", async () => ({ ...registration, paymentStatus: "paid" }));
@@ -301,11 +266,12 @@ test("registration, admin and document workflows stay scoped and never refund im
                 coupon: { updateMany: async () => { couponUses++; return { count: 1 }; } },
             }));
             const signature = createHmac("sha256", "payment-test-secret").update("order-one|payment-one").digest("hex");
-            const response = await verification.POST(request("https://example.com", { razorpay_order_id: "order-one", razorpay_payment_id: "payment-one", razorpay_signature: signature, registrationType: "rider", categories: ["class-one"], stayBooked: false, name: "Test Rider", email: "rider@example.com" }));
+            const response = await verification.POST(request("https://example.com", { razorpay_order_id: "order-one", razorpay_payment_id: "payment-one", razorpay_signature: signature, registrationType: "rider", categories: ["class-one"], stayBooked: true, name: "Test Rider", email: "rider@example.com" }));
             assert.equal(response.status, 200);
             assert.equal(couponUses, 1);
             const html = String(messages.at(-1)?.html);
             assert.match(html, /Coupon SPECIAL/);
+            assert.match(html, /including a tent stay/);
             assert.match(html, /8660697613/);
             assert.match(html, /wa.me\/918660697613/);
             assert.doesNotMatch(html, /94148/);

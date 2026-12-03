@@ -5,7 +5,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { Button } from "@/components/ui/Button";
-import { CouponInput, type AppliedCoupon } from "@/components/payments/CouponInput";
 import { ArrowRight, Check, Download } from "lucide-react";
 import { SPECTATOR_REGISTRATION_ENABLED } from "@/lib/eventRegistrationConfig";
 
@@ -16,12 +15,6 @@ interface Category {
     classLabel: string | null;
     fee: number;
     description: string | null;
-}
-
-interface StayOption {
-    enabled: boolean;
-    price: number;
-    soldOut: boolean;
 }
 
 type Status = "idle" | "paying" | "success-paid" | "success-registered" | "error";
@@ -62,12 +55,9 @@ export default function UltimateRiderRegisterPage() {
     const formRef = useRef<HTMLFormElement>(null);
 
     const [categories, setCategories] = useState<Category[]>([]);
-    const [stay, setStay] = useState<StayOption | null>(null);
     const [membershipDiscountPercent, setMembershipDiscountPercent] = useState(0);
     const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
     const [registrationType, setRegistrationType] = useState<RegistrationType>("rider");
-    const [bookStay, setBookStay] = useState(false);
-    const [coupon, setCoupon] = useState<AppliedCoupon | null>(null);
     const [spectatorPassUrl, setSpectatorPassUrl] = useState<string | null>(null);
     const [passEmailSent, setPassEmailSent] = useState<boolean | null>(null);
     const [form, setForm] = useState({
@@ -112,10 +102,9 @@ export default function UltimateRiderRegisterPage() {
             .then((r) => (r.ok ? r.json() : Promise.reject()))
             .then((data) => {
                 setCategories((data?.categories ?? []).map((c: Category) => c));
-                setStay(data?.stay ?? null);
                 setMembershipDiscountPercent(data?.memberDiscountPercent ?? 0);
             })
-            .catch(() => { setCategories([]); setStay(null); });
+            .catch(() => { setCategories([]); });
     }, []);
 
     // Prefill name/email from the session so riders don't retype them.
@@ -137,13 +126,10 @@ export default function UltimateRiderRegisterPage() {
         ? selectedList.reduce((sum, c) => sum + c.fee, 0)
         : 0;
     const memberSavings = Math.round(entryFee * membershipDiscountPercent / 100);
-    const wantsStay = registrationType === "rider" && bookStay;
-    const subtotal = entryFee - memberSavings + (wantsStay && stay ? stay.price : 0);
-    const total = registrationType === "rider" ? coupon?.finalAmount ?? subtotal : subtotal;
+    const total = entryFee - memberSavings;
 
     function validate(): { message: string; selector: string } | null {
         if (registrationType === "rider" && selectedCategories.length === 0) return { message: "Please select at least one race category.", selector: "#race-categories" };
-        if (wantsStay && (!stay?.enabled || stay.soldOut)) return { message: "Tent stay is no longer available. Please refresh and try again.", selector: "#booking-summary" };
         for (const [value, label] of [[form.name, "Full name"], [form.email, "Email"], [form.phone, "Phone (WhatsApp)"], [form.city, "City"], ...(registrationType === "rider" ? [[form.bikeMake, "Bike make"], [form.bikeModel, "Bike model"]] : [])]) {
             if (!value.trim()) return { message: `Please fill in ${label.toLowerCase()}.`, selector: `[data-field="${label}"]` };
         }
@@ -180,8 +166,6 @@ export default function UltimateRiderRegisterPage() {
                     ...form,
                     registrationType,
                     categories: registrationType === "rider" ? selectedCategories : null,
-                    stayBooked: wantsStay,
-                    couponCode: registrationType === "rider" ? coupon?.code : undefined,
                 }),
             });
             if (!orderRes.ok) {
@@ -205,7 +189,7 @@ export default function UltimateRiderRegisterPage() {
                 amount: amount * 100,
                 currency: "INR",
                 name: "DRC Motorsports",
-                description: `DRC Ultimate Rider — ${registrationType === "spectator" ? "Spectator pass" : categoryName}${wantsStay ? " + Tent Stay" : ""}`,
+                description: `DRC Ultimate Rider — ${registrationType === "spectator" ? "Spectator pass" : categoryName}`,
                 order_id: orderId,
                 theme: { color: "#E8622C" },
                 prefill: {
@@ -217,7 +201,6 @@ export default function UltimateRiderRegisterPage() {
                     event: "drc-ultimate-rider",
                     category: registrationType === "rider" ? selectedCategories.join(",") : "spectator",
                     registrationType,
-                    stayBooked: String(wantsStay),
                 },
                 handler: async (response: {
                     razorpay_order_id: string;
@@ -233,7 +216,6 @@ export default function UltimateRiderRegisterPage() {
                                 ...form,
                                 categories: registrationType === "rider" ? selectedCategories : null,
                                 registrationType,
-                                stayBooked: wantsStay,
                             }),
                         });
                         if (!verifyRes.ok) {
@@ -277,8 +259,7 @@ export default function UltimateRiderRegisterPage() {
                 <p className="mt-4 text-muted leading-relaxed max-w-xl mx-auto">
                     {paid ? "Payment received. " : "Thank you. "}
                     <span className="text-foreground font-semibold">{form.name}</span>, your{" "}
-                    <span className="text-orange font-semibold">{confirmation}</span> for DRC Ultimate Rider is confirmed
-                    {wantsStay ? ", including your tent stay" : ""}. {paid ? `A receipt has been sent to ${form.email}.` : ""}
+                    <span className="text-orange font-semibold">{confirmation}</span> for DRC Ultimate Rider is confirmed. {paid ? `A receipt has been sent to ${form.email}.` : ""}
                 </p>
                 {registrationType === "spectator" && spectatorPassUrl && (
                     <p role="status" className="mt-4 text-sm text-muted">
@@ -527,27 +508,10 @@ export default function UltimateRiderRegisterPage() {
                             12&ndash;13 December 2026 &middot; Bengaluru
                         </p>
 
-                        {registrationType === "rider" && stay?.enabled && (stay.soldOut ? (
-                            <p className="mt-6 border border-border p-4 text-sm font-semibold text-muted">Tent stay sold out</p>
-                        ) : (
-                            <label className={`flex items-start justify-between gap-3 mt-6 border p-4 ${bookStay ? "border-orange bg-orange/5" : "border-border cursor-pointer"}`}>
-                                <span className="flex items-start gap-3">
-                                    <input type="checkbox" checked={bookStay} onChange={(e) => setBookStay(e.target.checked)} className="mt-1 accent-orange w-4 h-4" />
-                                    <span className="block font-heading text-sm font-bold uppercase">Add tent stay</span>
-                                </span>
-                                <span className="font-heading text-lg font-bold text-orange whitespace-nowrap">₹{stay.price.toLocaleString("en-IN")}</span>
-                            </label>
-                        ))}
-
                         <div className="mt-6 pt-6 border-t border-border space-y-4">
                             <Row k={registrationType === "rider" ? (selectedList.length > 1 ? "Categories" : "Category") : "Pass"} v={registrationType === "rider" ? (selectedCategoryNames || "—") : "Spectator pass"} />
                             <Row k={registrationType === "rider" ? "Entry fee" : "Spectator admission"} v={entryFee === 0 ? "Free" : `₹${entryFee.toLocaleString("en-IN")}`} highlight />
                             {membershipDiscountPercent > 0 && memberSavings > 0 && <Row k={`Member discount (${membershipDiscountPercent}%)`} v={`−₹${memberSavings.toLocaleString("en-IN")}`} />}
-                            {wantsStay && stay && <Row k="Tent stay" v={`₹${stay.price.toLocaleString("en-IN")}`} />}
-                            {registrationType === "rider" && (
-                                <CouponInput amount={subtotal} discountBase={entryFee - memberSavings} onChange={setCoupon} />
-                            )}
-                            {registrationType === "rider" && coupon && <Row k="Coupon discount" v={`−₹${coupon.discount.toLocaleString("en-IN")}`} />}
                             <div className="pt-4 border-t border-border">
                                 <Row k="Total" v={`₹${total.toLocaleString("en-IN")}`} highlight />
                             </div>
