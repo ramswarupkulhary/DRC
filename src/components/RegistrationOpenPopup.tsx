@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useSession } from "next-auth/react";
 import { ArrowRight, X } from "lucide-react";
 
 const STORAGE_KEY = "drc-registration-popup-v1";
@@ -23,9 +24,12 @@ function readState(): PopupState {
 
 export function RegistrationOpenPopup() {
     const pathname = usePathname();
+    const { status } = useSession();
     const [open, setOpen] = useState(false);
+    const [showAuth, setShowAuth] = useState(false);
     const closeButton = useRef<HTMLButtonElement>(null);
-    const hiddenPath = pathname === REGISTER_PATH || pathname.startsWith("/admin");
+    const loginLink = useRef<HTMLAnchorElement>(null);
+    const hiddenPath = pathname === REGISTER_PATH || pathname.startsWith("/admin") || pathname === "/login" || pathname === "/signup";
 
     useEffect(() => {
         if (hiddenPath || open) return;
@@ -43,11 +47,16 @@ export function RegistrationOpenPopup() {
         return () => window.removeEventListener("keydown", onKeyDown);
     }, [open]);
 
+    useEffect(() => {
+        if (showAuth) loginLink.current?.focus();
+    }, [showAuth]);
+
     function dismiss() {
         const state = readState();
         const closedCount = state.closedCount + 1;
-        localStorage.setItem(STORAGE_KEY, JSON.stringify({ closedCount, nextAt: Date.now() + (DELAYS_AFTER_CLOSE[closedCount - 1] ?? 0) }));
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ closedCount, nextAt: Date.now() + (DELAYS_AFTER_CLOSE[closedCount - 1] ?? 0) })); } catch { }
         setOpen(false);
+        setShowAuth(false);
     }
 
     if (!open || hiddenPath) return null;
@@ -59,11 +68,26 @@ export function RegistrationOpenPopup() {
                     <X className="h-5 w-5" />
                 </button>
                 <p className="font-mono text-[10px] uppercase tracking-widest text-orange">DRC Ultimate Rider · 12–13 Dec 2026 · Bengaluru</p>
-                <h2 id="registration-popup-title" className="mt-4 font-heading text-4xl font-bold uppercase leading-none">Registration <span className="text-orange">now open</span></h2>
-                <p className="mt-4 text-sm text-muted">India&rsquo;s biggest multi-surface off-road race. ₹5+ Lakh prize pool. Secure your race entry today.</p>
-                <Link href={REGISTER_PATH} onClick={dismiss} className="mt-8 inline-flex items-center justify-center gap-2 bg-orange px-8 py-3 font-heading text-sm font-bold uppercase tracking-widest text-white hover:bg-orange-dark">
-                    Register now <ArrowRight className="h-4 w-4" />
-                </Link>
+                {showAuth ? (
+                    <>
+                        <h2 id="registration-popup-title" className="mt-4 font-heading text-2xl font-bold uppercase">You&rsquo;re not logged in</h2>
+                        <p className="mt-4 text-sm text-muted">Log in or create an account to register for DRC Ultimate Rider.</p>
+                        <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:justify-center">
+                            <Link ref={loginLink} href={`/login?redirect=${encodeURIComponent(REGISTER_PATH)}`} onClick={dismiss} className="inline-flex items-center justify-center gap-2 bg-orange px-6 py-3 font-heading text-sm font-bold uppercase text-white hover:bg-orange-dark">Log in <ArrowRight className="h-4 w-4" /></Link>
+                            <Link href={`/signup?redirect=${encodeURIComponent(REGISTER_PATH)}`} onClick={dismiss} className="inline-flex items-center justify-center border border-orange px-6 py-3 font-heading text-sm font-bold uppercase text-orange hover:bg-orange/10">Sign up</Link>
+                        </div>
+                    </>
+                ) : (
+                    <>
+                        <h2 id="registration-popup-title" className="mt-4 font-heading text-4xl font-bold uppercase leading-none">Registration <span className="text-orange">now open</span></h2>
+                        <p className="mt-4 text-sm text-muted">India&rsquo;s biggest multi-surface off-road race. ₹5+ Lakh prize pool. Secure your race entry today.</p>
+                        {status === "authenticated" ? (
+                            <Link href={REGISTER_PATH} onClick={dismiss} className="mt-8 inline-flex items-center justify-center gap-2 bg-orange px-8 py-3 font-heading text-sm font-bold uppercase tracking-widest text-white hover:bg-orange-dark">Register now <ArrowRight className="h-4 w-4" /></Link>
+                        ) : (
+                            <button type="button" disabled={status === "loading"} onClick={() => setShowAuth(true)} className="mt-8 inline-flex items-center justify-center gap-2 bg-orange px-8 py-3 font-heading text-sm font-bold uppercase tracking-widest text-white hover:bg-orange-dark disabled:opacity-50">Register now <ArrowRight className="h-4 w-4" /></button>
+                        )}
+                    </>
+                )}
             </div>
         </div>
     );

@@ -1,15 +1,27 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { Suspense, useState, useEffect } from "react";
 import { signIn, useSession } from "next-auth/react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { GoogleSignInButton } from "@/components/auth/GoogleSignInButton";
+import { safeAuthRedirect } from "@/lib/authRedirect";
 
 export default function SignupPage() {
+  return (
+    <Suspense fallback={<div className="min-h-[70vh] flex items-center justify-center text-muted">Loading...</div>}>
+      <SignupForm />
+    </Suspense>
+  );
+}
+
+function SignupForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const returnPath = searchParams.get("redirect") || searchParams.get("callbackUrl");
+  const redirect = safeAuthRedirect(returnPath, "/profile");
   const { status } = useSession();
   const [form, setForm] = useState({ name: "", email: "", phone: "", password: "" });
   const [error, setError] = useState("");
@@ -17,8 +29,8 @@ export default function SignupPage() {
 
   // Already logged in? Don't show the signup form.
   useEffect(() => {
-    if (status === "authenticated") router.replace("/dashboard");
-  }, [status, router]);
+    if (status === "authenticated") router.replace(returnPath ? redirect : "/dashboard");
+  }, [status, router, redirect, returnPath]);
 
   function update(field: string, value: string) {
     setForm((prev) => ({ ...prev, [field]: value }));
@@ -51,8 +63,10 @@ export default function SignupPage() {
       });
 
       if (signInRes?.ok) {
-        router.push("/profile");
+        router.push(redirect);
         router.refresh();
+      } else {
+        setError("Your account was created, but sign-in failed. Please log in to continue.");
       }
     } catch {
       setError("Something went wrong.");
@@ -89,12 +103,12 @@ export default function SignupPage() {
             Create Account
           </Button>
 
-          <GoogleSignInButton callbackUrl="/profile" />
+          <GoogleSignInButton callbackUrl={redirect} />
         </form>
 
         <p className="text-center text-sm text-muted">
           Already have an account?{" "}
-          <Link href="/login" className="text-orange hover:underline font-medium">
+          <Link href={`/login?redirect=${encodeURIComponent(redirect)}`} className="text-orange hover:underline font-medium">
             Log In
           </Link>
         </p>

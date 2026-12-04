@@ -7,6 +7,7 @@ import Link from "next/link";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { GoogleSignInButton } from "@/components/auth/GoogleSignInButton";
+import { safeAuthRedirect } from "@/lib/authRedirect";
 
 export default function LoginPage() {
   return (
@@ -19,7 +20,7 @@ export default function LoginPage() {
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const redirect = searchParams.get("redirect") || "/profile";
+  const redirect = safeAuthRedirect(searchParams.get("redirect") || searchParams.get("callbackUrl"), "/profile");
   const { status } = useSession();
 
   // Already logged in? Skip the login form.
@@ -107,7 +108,7 @@ function LoginForm() {
 
         <p className="text-center text-sm text-muted">
           Don&apos;t have an account?{" "}
-          <Link href="/signup" className="text-orange hover:underline font-medium">
+          <Link href={`/signup?redirect=${encodeURIComponent(redirect)}`} className="text-orange hover:underline font-medium">
             Sign Up
           </Link>
         </p>
