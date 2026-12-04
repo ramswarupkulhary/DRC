@@ -6,21 +6,8 @@ import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { ArrowRight, X } from "lucide-react";
 
-const STORAGE_KEY = "drc-registration-popup-v1";
 const REGISTER_PATH = "/events/drc-ultimate-rider/register";
-const MAX_CLOSES = 3;
-const DELAYS_AFTER_CLOSE = [2 * 60 * 1000, 3 * 60 * 1000];
-
-interface PopupState { closedCount: number; nextAt: number }
-
-function readState(): PopupState {
-    try {
-        const value = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
-        return { closedCount: Number(value.closedCount) || 0, nextAt: Number(value.nextAt) || 0 };
-    } catch {
-        return { closedCount: 0, nextAt: 0 };
-    }
-}
+const REGISTRATION_CLOSES_AT = Date.parse("2026-12-12T00:00:00+05:30");
 
 export function RegistrationOpenPopup() {
     const pathname = usePathname();
@@ -32,12 +19,27 @@ export function RegistrationOpenPopup() {
     const hiddenPath = pathname === REGISTER_PATH || pathname.startsWith("/admin") || pathname === "/login" || pathname === "/signup";
 
     useEffect(() => {
-        if (hiddenPath || open) return;
-        const state = readState();
-        if (state.closedCount >= MAX_CLOSES) return;
-        const timer = window.setTimeout(() => setOpen(true), Math.max(0, state.nextAt - Date.now()));
+        if (hiddenPath || Date.now() >= REGISTRATION_CLOSES_AT) return;
+        const timer = window.setTimeout(() => {
+            if (Date.now() < REGISTRATION_CLOSES_AT) setOpen(true);
+        }, 0);
         return () => window.clearTimeout(timer);
-    }, [hiddenPath, open]);
+    }, [hiddenPath, pathname]);
+
+    useEffect(() => {
+        let timer: number;
+        function scheduleClose() {
+            const remaining = REGISTRATION_CLOSES_AT - Date.now();
+            if (remaining <= 0) {
+                setOpen(false);
+                setShowAuth(false);
+                return;
+            }
+            timer = window.setTimeout(scheduleClose, Math.min(remaining, 2147483647));
+        }
+        timer = window.setTimeout(scheduleClose, 0);
+        return () => window.clearTimeout(timer);
+    }, []);
 
     useEffect(() => {
         if (!open) return;
@@ -52,9 +54,6 @@ export function RegistrationOpenPopup() {
     }, [showAuth]);
 
     function dismiss() {
-        const state = readState();
-        const closedCount = state.closedCount + 1;
-        try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ closedCount, nextAt: Date.now() + (DELAYS_AFTER_CLOSE[closedCount - 1] ?? 0) })); } catch { }
         setOpen(false);
         setShowAuth(false);
     }
